@@ -85,6 +85,7 @@ class ApplicationGroupView extends Component<Props, State> {
     document.addEventListener('keydown', preventSelectAllOutsideEditableFields)
     if (isAppleTouchDevice() && isHomeScreenWebApp()) {
       fitPageToVisibleArea()
+      reviveTextFieldOnReturn()
     }
     if (isIPadHomeScreenWebApp()) {
       // iPadOS draws its window controls over the top-left corner of windowed (not full-screen) apps
@@ -159,6 +160,68 @@ function isIPadHomeScreenWebApp(): boolean {
   const isIPad =
     /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   return isIPad && isHomeScreenWebApp()
+}
+
+/**
+ * With a hardware keyboard, after switching to another app and back, iPadOS can leave the text field that
+ * was being typed in dead: the caret is shown (not blinking) but keys do nothing, and a tap doesn't help.
+ * Opening another note does, as that creates a new field. So when the app comes back to the foreground,
+ * the focused field is turned off and on again and its caret put back.
+ *
+ * Skipped while the on-screen keyboard is showing: taking focus away would close it, and it can't be
+ * reopened without a tap.
+ */
+function reviveTextFieldOnReturn() {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const revive = () => {
+    const viewport = window.visualViewport
+    const isOnScreenKeyboardShowing = viewport ? viewport.height < window.innerHeight - 150 : false
+    const field = document.activeElement
+    if (isOnScreenKeyboardShowing || !(field instanceof HTMLElement)) {
+      return
+    }
+
+    if (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && field.type === 'text')) {
+      const { selectionStart, selectionEnd } = field
+      field.blur()
+      requestAnimationFrame(() => {
+        field.focus({ preventScroll: true })
+        if (selectionStart !== null && selectionEnd !== null) {
+          field.setSelectionRange(selectionStart, selectionEnd)
+        }
+      })
+      return
+    }
+
+    if (field.isContentEditable && field.getAttribute('contenteditable') === 'true') {
+      const selection = window.getSelection()
+      const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : undefined
+      field.blur()
+      field.setAttribute('contenteditable', 'false')
+      requestAnimationFrame(() => {
+        field.setAttribute('contenteditable', 'true')
+        field.focus({ preventScroll: true })
+        if (range && field.contains(range.startContainer)) {
+          const current = window.getSelection()
+          current?.removeAllRanges()
+          current?.addRange(range)
+        }
+      })
+    }
+  }
+
+  const onReturn = () => {
+    if (document.visibilityState !== 'visible') {
+      return
+    }
+    // visibilitychange, pageshow and focus can all fire for one return
+    clearTimeout(timer)
+    timer = setTimeout(revive, 150)
+  }
+
+  document.addEventListener('visibilitychange', onReturn)
+  window.addEventListener('pageshow', onReturn)
 }
 
 /**
