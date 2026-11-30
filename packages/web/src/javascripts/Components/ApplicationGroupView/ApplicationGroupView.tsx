@@ -318,7 +318,25 @@ function fitPageToVisibleArea() {
     scrollToTop()
   }
 
-  viewport.addEventListener('resize', onResize)
+  /**
+   * iPadOS doesn't always announce the final size: after switching apps or moving focus, a resize event
+   * can arrive with an in-between size (as if an on-screen keyboard were coming up) and none follows when
+   * it settles, which left the app squeezed into the top of the screen. So the size is also measured again
+   * a few times after anything that can change it.
+   */
+  let remeasureTimers: ReturnType<typeof setTimeout>[] = []
+  const measureNowAndAgain = () => {
+    remeasureTimers.forEach(clearTimeout)
+    onResize()
+    remeasureTimers = [250, 800, 2000].map((delay) => setTimeout(onResize, delay))
+  }
+
+  viewport.addEventListener('resize', measureNowAndAgain)
+  document.addEventListener('visibilitychange', measureNowAndAgain)
+  window.addEventListener('pageshow', measureNowAndAgain)
+  window.addEventListener('orientationchange', measureNowAndAgain)
+  document.addEventListener('focusin', measureNowAndAgain)
+  document.addEventListener('focusout', measureNowAndAgain)
   viewport.addEventListener('scroll', scrollToTopWhenSettled)
   window.addEventListener('scroll', scrollToTopWhenSettled, { passive: true })
 
@@ -348,6 +366,8 @@ function fitPageToVisibleArea() {
   const onTouchEnd = () => {
     isTouching = false
     scrollToTopWhenSettled()
+    // A tap is also a chance to correct a stale size
+    remeasureTimers.push(setTimeout(onResize, 300))
   }
   document.addEventListener('touchend', onTouchEnd, { passive: true })
   document.addEventListener('touchcancel', onTouchEnd, { passive: true })
