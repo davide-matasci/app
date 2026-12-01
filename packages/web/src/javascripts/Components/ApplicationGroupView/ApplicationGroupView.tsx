@@ -299,15 +299,37 @@ function fitPageToVisibleArea() {
     }, 150)
   }
 
+  /**
+   * With a hardware keyboard, iPadOS shows a small shortcut bar at the bottom while a text field has focus,
+   * and reports the space it takes unreliably: sometimes steadily, sometimes only for an instant at each
+   * keypress, which made the whole app shrink and grow back on every key. So once that space has been seen
+   * it stays reserved until the field loses focus or an on-screen keyboard takes over.
+   */
+  const SHORTCUT_BAR_MAX_HEIGHT = 120
+  let reservedForShortcutBar = 0
+  const isEditingText = () => {
+    const element = document.activeElement
+    return element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA)$/.test(element.tagName))
+  }
+  const visibleHeight = () => {
+    const covered = window.innerHeight - viewport.height
+    if (covered > SHORTCUT_BAR_MAX_HEIGHT || !isEditingText()) {
+      reservedForShortcutBar = 0
+      return viewport.height
+    }
+    reservedForShortcutBar = Math.max(reservedForShortcutBar, covered)
+    return window.innerHeight - reservedForShortcutBar
+  }
+
   // The keyboard (or the iPad's shortcut bar) takes part of the screen: only then can iOS move the page.
-  const isKeyboardOpen = () => viewport.height < window.innerHeight - 40
+  const isKeyboardOpen = () => visibleHeight() < window.innerHeight - 40
 
   const onResize = () => {
     if (isZoomed()) {
       return
     }
     const rootStyle = document.documentElement.style
-    rootStyle.setProperty('--visible-height', `${Math.round(viewport.height)}px`)
+    rootStyle.setProperty('--visible-height', `${Math.round(visibleHeight())}px`)
     // The keyboard covers the home indicator: the space kept free for it at the bottom (of the editor, of
     // lists) would be an empty band above the keyboard, cutting off the last line.
     if (isKeyboardOpen()) {
@@ -334,7 +356,10 @@ function fitPageToVisibleArea() {
   viewport.addEventListener('resize', measureNowAndAgain)
   document.addEventListener('visibilitychange', measureNowAndAgain)
   window.addEventListener('pageshow', measureNowAndAgain)
-  window.addEventListener('orientationchange', measureNowAndAgain)
+  window.addEventListener('orientationchange', () => {
+    reservedForShortcutBar = 0
+    measureNowAndAgain()
+  })
   document.addEventListener('focusin', measureNowAndAgain)
   document.addEventListener('focusout', measureNowAndAgain)
   viewport.addEventListener('scroll', scrollToTopWhenSettled)
