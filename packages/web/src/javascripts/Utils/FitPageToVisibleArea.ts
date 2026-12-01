@@ -18,6 +18,11 @@ import { runningBuild } from './CheckForNewVersion'
 const SHORTCUT_BAR_MAX_HEIGHT = 120
 /** Differences smaller than this are rounding or animation noise, not a bar. */
 const SHORTCUT_BAR_MIN_HEIGHT = 20
+/**
+ * On an iPad, an on-screen keyboard covers more than this; the area wrongly reported as covered while typing
+ * on a hardware keyboard is smaller (238 seen). A larger report is always believed.
+ */
+const PHANTOM_KEYBOARD_MAX_HEIGHT = 300
 /** The space the shortcut bar needs when iOS never reported it (it floats about 65px above the bottom). */
 const SHORTCUT_BAR_DEFAULT_HEIGHT = 70
 
@@ -60,8 +65,9 @@ export function visibleArea({
   // Typing on a hardware keyboard: there is no on-screen keyboard, only the shortcut bar. iPadOS still
   // reports, on and off, a few hundred pixels as covered (seen on a device: 238 of 1000 with nothing but
   // the bar showing), which cut the editor off well above the bottom. So only a bar-sized report is
-  // believed here, and the bar's space is reserved whatever else is reported.
-  if (isHardwareKeyboard) {
+  // believed here, and the bar's space is reserved whatever else is reported, short of something large
+  // enough that it can only be a real keyboard (the detection of hardware typing can be wrong).
+  if (isHardwareKeyboard && covered <= PHANTOM_KEYBOARD_MAX_HEIGHT) {
     const isBarSized = covered >= SHORTCUT_BAR_MIN_HEIGHT && covered <= SHORTCUT_BAR_MAX_HEIGHT
     const barHeight = isBarSized ? covered : shortcutBarHeight || SHORTCUT_BAR_DEFAULT_HEIGHT
     return { height: windowHeight - barHeight, isBottomCovered: true, shortcutBarHeight: barHeight }
@@ -89,13 +95,25 @@ export function isAppleTouchDevice(): boolean {
 }
 
 /**
- * Whether typing currently comes from a hardware keyboard, which the page isn't told directly. Keys of a
- * hardware keyboard carry the physical key they came from (event.code, "KeyA"), keys of the on-screen
- * keyboard don't. The answer follows the last key pressed and is remembered between launches, so the layout
- * is right from the first focus. iPad only: an iPhone shows no floating shortcut bar.
+ * Whether typing currently comes from a hardware keyboard, which the page isn't told directly. (Not by
+ * event.code: checked on a device, the on-screen keyboard's keys carry "KeyJ" like physical ones.)
+ *
+ * - A physical key is held for a moment: its keyup comes tens of milliseconds after its keydown. The
+ *   on-screen keyboard sends both at once, when the finger lifts.
+ * - Arrow keys, Escape, Control, Option and Command only exist on a hardware keyboard.
+ *
+ * The answer follows the last key and is remembered between launches. iPad only: an iPhone shows no
+ * floating shortcut bar. A wrong "hardware" here can't hide the caret behind a real keyboard: visibleArea
+ * believes any report too large to be the phantom one.
  */
-function hardwareKeyboardDetector(): { isInUse: () => boolean; onChange: (listener: () => void) => void } {
-  const STORAGE_KEY = 'hardware_keyboard_in_use'
+function hardwareKeyboardDetector(): {
+  isInUse: () => boolean
+  lastHold: () => string
+  onChange: (listener: () => void) => void
+} {
+  const STORAGE_KEY = 'hardware_keyboard_typing'
+  const HELD_AT_LEAST = 30
+  const INSTANT_AT_MOST = 10
   const isIPad =
     /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   let isInUse = false
@@ -105,28 +123,56 @@ function hardwareKeyboardDetector(): { isInUse: () => boolean; onChange: (listen
     // Found out again at the first key
   }
   const listeners: (() => void)[] = []
+  const set = (value: boolean) => {
+    if (value === isInUse) {
+      return
+    }
+    isInUse = value
+    try {
+      localStorage.setItem(STORAGE_KEY, value ? '1' : '0')
+    } catch {
+      // Not remembered, then
+    }
+    listeners.forEach((listener) => listener())
+  }
 
+  let lastHold = '-'
   if (isIPad) {
+    const pressedAt = new Map<string, number>()
     document.addEventListener(
       'keydown',
       (event) => {
-        const isFromHardware = event.code !== '' && event.code !== 'Unidentified'
-        if (isFromHardware === isInUse) {
+        if (event.ctrlKey || event.altKey || event.metaKey || /^(Arrow|Escape|Control|Alt|Meta)/.test(event.key)) {
+          set(true)
+        }
+        if (!event.repeat) {
+          pressedAt.set(event.code || event.key, event.timeStamp)
+        }
+      },
+      true,
+    )
+    document.addEventListener(
+      'keyup',
+      (event) => {
+        const id = event.code || event.key
+        const downAt = pressedAt.get(id)
+        pressedAt.delete(id)
+        if (downAt === undefined) {
           return
         }
-        isInUse = isFromHardware
-        try {
-          localStorage.setItem(STORAGE_KEY, isInUse ? '1' : '0')
-        } catch {
-          // Not remembered, then
+        const held = event.timeStamp - downAt
+        lastHold = `${Math.round(held)}ms`
+        if (held >= HELD_AT_LEAST) {
+          set(true)
+        } else if (held <= INSTANT_AT_MOST) {
+          set(false)
         }
-        listeners.forEach((listener) => listener())
       },
       true,
     )
   }
 
-  return { isInUse: () => isInUse, onChange: (listener) => listeners.push(listener) }
+  return { isInUse: () => isInUse, lastHold: () => lastHold, onChange: (listener) => listeners.push(listener) }
 }
 
 function isEditingText(): boolean {
@@ -202,8 +248,11 @@ export function fitPageToVisibleArea(): void {
     }, 150)
   }
 
-  const readout = layoutReadout(viewport)
   const hardwareKeyboard = hardwareKeyboardDetector()
+  const readout = layoutReadout(
+    viewport,
+    () => `${hardwareKeyboard.lastHold()} → ${hardwareKeyboard.isInUse() ? 'hardware' : 'on-screen'}`,
+  )
   let shortcutBarHeight = 0
   let isBottomCovered = false
   const measure = () => {
@@ -303,7 +352,7 @@ export function fitPageToVisibleArea(): void {
  * itself (there is no console there). Hidden until toggled with a four-finger tap or Ctrl+Alt+Shift+D; the
  * choice is remembered. A screenshot of it shows the state at that moment and the last reports.
  */
-function layoutReadout(viewport: VisualViewport): { record: (report: string) => void } {
+function layoutReadout(viewport: VisualViewport, describeKeyboard: () => string): { record: (report: string) => void } {
   const STORAGE_KEY = 'layout_readout'
   const reports: string[] = []
   let lastKey = '-'
@@ -338,7 +387,7 @@ function layoutReadout(viewport: VisualViewport): { record: (report: string) => 
       `--visible ${root.style.getPropertyValue('--visible-height') || 'unset'}  safe-bottom ${rootStyle
         .getPropertyValue('--safe-area-inset-bottom')
         .trim()}`,
-      `last key ${lastKey}`,
+      `last key ${lastKey}  held ${describeKeyboard()}`,
       `focus ${active ? active.tagName.toLowerCase() : '-'}${
         active instanceof HTMLElement && active.isContentEditable ? ' (editable)' : ''
       }  standalone ${window.matchMedia('(display-mode: standalone)').matches}`,
