@@ -18,6 +18,8 @@ import { runningBuild } from './CheckForNewVersion'
 const SHORTCUT_BAR_MAX_HEIGHT = 120
 /** Differences smaller than this are rounding or animation noise, not a bar. */
 const SHORTCUT_BAR_MIN_HEIGHT = 20
+/** The space the shortcut bar needs when iOS never reported it (it floats about 65px above the bottom). */
+const SHORTCUT_BAR_DEFAULT_HEIGHT = 70
 
 export type VisibleAreaInput = {
   /** window.innerHeight: the height of the app's window */
@@ -28,6 +30,8 @@ export type VisibleAreaInput = {
   isEditing: boolean
   /** The height last seen for the hardware keyboard's shortcut bar, 0 if never seen */
   shortcutBarHeight: number
+  /** Whether the last key pressed came from a hardware keyboard */
+  isHardwareKeyboard?: boolean
 }
 
 export type VisibleArea = {
@@ -43,6 +47,7 @@ export function visibleArea({
   viewportHeight,
   isEditing,
   shortcutBarHeight,
+  isHardwareKeyboard = false,
 }: VisibleAreaInput): VisibleArea {
   // Nothing to type into: no keyboard and no shortcut bar can be showing, whatever iOS reports. A stale
   // report can therefore never leave the app squeezed outside a text field.
@@ -51,6 +56,17 @@ export function visibleArea({
   }
 
   const covered = windowHeight - viewportHeight
+
+  // Typing on a hardware keyboard: there is no on-screen keyboard, only the shortcut bar. iPadOS still
+  // reports, on and off, a few hundred pixels as covered (seen on a device: 238 of 1000 with nothing but
+  // the bar showing), which cut the editor off well above the bottom. So only a bar-sized report is
+  // believed here, and the bar's space is reserved whatever else is reported.
+  if (isHardwareKeyboard) {
+    const isBarSized = covered >= SHORTCUT_BAR_MIN_HEIGHT && covered <= SHORTCUT_BAR_MAX_HEIGHT
+    const barHeight = isBarSized ? covered : shortcutBarHeight || SHORTCUT_BAR_DEFAULT_HEIGHT
+    return { height: windowHeight - barHeight, isBottomCovered: true, shortcutBarHeight: barHeight }
+  }
+
   if (covered > SHORTCUT_BAR_MAX_HEIGHT) {
     return { height: viewportHeight, isBottomCovered: true, shortcutBarHeight }
   }
@@ -70,6 +86,47 @@ export function isAppleTouchDevice(): boolean {
     // iPadOS identifies as "Macintosh" (desktop-class browsing)
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   )
+}
+
+/**
+ * Whether typing currently comes from a hardware keyboard, which the page isn't told directly. Keys of a
+ * hardware keyboard carry the physical key they came from (event.code, "KeyA"), keys of the on-screen
+ * keyboard don't. The answer follows the last key pressed and is remembered between launches, so the layout
+ * is right from the first focus. iPad only: an iPhone shows no floating shortcut bar.
+ */
+function hardwareKeyboardDetector(): { isInUse: () => boolean; onChange: (listener: () => void) => void } {
+  const STORAGE_KEY = 'hardware_keyboard_in_use'
+  const isIPad =
+    /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  let isInUse = false
+  try {
+    isInUse = isIPad && localStorage.getItem(STORAGE_KEY) === '1'
+  } catch {
+    // Found out again at the first key
+  }
+  const listeners: (() => void)[] = []
+
+  if (isIPad) {
+    document.addEventListener(
+      'keydown',
+      (event) => {
+        const isFromHardware = event.code !== '' && event.code !== 'Unidentified'
+        if (isFromHardware === isInUse) {
+          return
+        }
+        isInUse = isFromHardware
+        try {
+          localStorage.setItem(STORAGE_KEY, isInUse ? '1' : '0')
+        } catch {
+          // Not remembered, then
+        }
+        listeners.forEach((listener) => listener())
+      },
+      true,
+    )
+  }
+
+  return { isInUse: () => isInUse, onChange: (listener) => listeners.push(listener) }
 }
 
 function isEditingText(): boolean {
@@ -146,6 +203,7 @@ export function fitPageToVisibleArea(): void {
   }
 
   const readout = layoutReadout(viewport)
+  const hardwareKeyboard = hardwareKeyboardDetector()
   let shortcutBarHeight = 0
   let isBottomCovered = false
   const measure = () => {
@@ -157,11 +215,14 @@ export function fitPageToVisibleArea(): void {
       viewportHeight: viewport.height,
       isEditing: isEditingText(),
       shortcutBarHeight,
+      isHardwareKeyboard: hardwareKeyboard.isInUse(),
     })
     shortcutBarHeight = area.shortcutBarHeight
     isBottomCovered = area.isBottomCovered
     readout.record(
-      `${window.innerHeight}/${Math.round(viewport.height)}${isEditingText() ? 'e' : ''}→${area.height ?? 'full'}`,
+      `${window.innerHeight}/${Math.round(viewport.height)}${isEditingText() ? 'e' : ''}${
+        hardwareKeyboard.isInUse() ? 'h' : ''
+      }→${area.height ?? 'full'}`,
     )
 
     const rootStyle = document.documentElement.style
@@ -189,6 +250,7 @@ export function fitPageToVisibleArea(): void {
     remeasureTimers = [250, 800, 2000].map((delay) => setTimeout(measure, delay))
   }
 
+  hardwareKeyboard.onChange(measureNowAndAgain)
   viewport.addEventListener('resize', measureNowAndAgain)
   window.addEventListener('resize', measureNowAndAgain)
   document.addEventListener('visibilitychange', measureNowAndAgain)
@@ -244,6 +306,14 @@ export function fitPageToVisibleArea(): void {
 function layoutReadout(viewport: VisualViewport): { record: (report: string) => void } {
   const STORAGE_KEY = 'layout_readout'
   const reports: string[] = []
+  let lastKey = '-'
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      lastKey = `code "${event.code}" keyCode ${event.keyCode} key ${event.key.length === 1 ? 'char' : event.key}`
+    },
+    true,
+  )
   let element: HTMLElement | undefined
   let timer: ReturnType<typeof setInterval> | undefined
 
@@ -268,10 +338,11 @@ function layoutReadout(viewport: VisualViewport): { record: (report: string) => 
       `--visible ${root.style.getPropertyValue('--visible-height') || 'unset'}  safe-bottom ${rootStyle
         .getPropertyValue('--safe-area-inset-bottom')
         .trim()}`,
+      `last key ${lastKey}`,
       `focus ${active ? active.tagName.toLowerCase() : '-'}${
         active instanceof HTMLElement && active.isContentEditable ? ' (editable)' : ''
       }  standalone ${window.matchMedia('(display-mode: standalone)').matches}`,
-      `reports (window/visible, e = editing): ${reports.join('  ')}`,
+      `reports (window/visible, e = editing, h = hardware keyboard): ${reports.join('  ')}`,
     ].join('\n')
   }
 

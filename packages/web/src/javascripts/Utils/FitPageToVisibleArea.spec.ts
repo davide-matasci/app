@@ -52,6 +52,48 @@ describe('visibleArea', () => {
     expect(area.isBottomCovered).toBe(false)
   })
 
+  describe('typing on a hardware keyboard', () => {
+    const hardware = (viewportHeight: number, shortcutBarHeight = 0) =>
+      visibleArea({
+        windowHeight: WINDOW,
+        viewportHeight,
+        isEditing: true,
+        shortcutBarHeight,
+        isHardwareKeyboard: true,
+      })
+
+    it('is not squeezed when iOS reports a keyboard-sized area as covered (238 of 1000 seen on an iPad)', () => {
+      expect(hardware(WINDOW - 238).height).toBe(WINDOW - 70)
+      expect(hardware(WINDOW - 238, BAR).height).toBe(WINDOW - BAR)
+    })
+
+    it('keeps the same height whatever iOS reports from one moment to the next', () => {
+      let shortcutBarHeight = 0
+      const heights = [WINDOW - 238, WINDOW, WINDOW - 238, WINDOW].map((viewportHeight) => {
+        const area = hardware(viewportHeight, shortcutBarHeight)
+        shortcutBarHeight = area.shortcutBarHeight
+        return area.height
+      })
+      expect(new Set(heights).size).toBe(1)
+    })
+
+    it('uses the bar height iOS reports when it is bar-sized', () => {
+      expect(hardware(WINDOW - BAR).height).toBe(WINDOW - BAR)
+    })
+
+    it('still leaves the height to the browser outside text fields', () => {
+      expect(
+        visibleArea({
+          windowHeight: WINDOW,
+          viewportHeight: WINDOW - 238,
+          isEditing: false,
+          shortcutBarHeight: 0,
+          isHardwareKeyboard: true,
+        }).height,
+      ).toBeUndefined()
+    })
+  })
+
   it('ignores rounding noise', () => {
     expect(heightsFor([{ viewportHeight: WINDOW - 3, isEditing: true }])).toEqual([undefined])
   })
