@@ -143,6 +143,7 @@ export function fitPageToVisibleArea(): void {
     }, 150)
   }
 
+  const readout = layoutReadout(viewport)
   let shortcutBarHeight = 0
   let isBottomCovered = false
   const measure = () => {
@@ -157,6 +158,9 @@ export function fitPageToVisibleArea(): void {
     })
     shortcutBarHeight = area.shortcutBarHeight
     isBottomCovered = area.isBottomCovered
+    readout.record(
+      `${window.innerHeight}/${Math.round(viewport.height)}${isEditingText() ? 'e' : ''}→${area.height ?? 'full'}`,
+    )
 
     const rootStyle = document.documentElement.style
     if (area.height === undefined) {
@@ -228,4 +232,101 @@ export function fitPageToVisibleArea(): void {
   document.addEventListener('touchend', onTouchEnd, { passive: true })
   document.addEventListener('touchcancel', onTouchEnd, { passive: true })
   measure()
+}
+
+/**
+ * A readout of what iOS reports and what the app made of it, to diagnose display problems on the device
+ * itself (there is no console there). Hidden until toggled with a four-finger tap or Ctrl+Alt+Shift+D; the
+ * choice is remembered. A screenshot of it shows the state at that moment and the last reports.
+ */
+function layoutReadout(viewport: VisualViewport): { record: (report: string) => void } {
+  const STORAGE_KEY = 'layout_readout'
+  const reports: string[] = []
+  let element: HTMLElement | undefined
+  let timer: ReturnType<typeof setInterval> | undefined
+
+  const render = () => {
+    if (!element) {
+      return
+    }
+    const root = document.documentElement
+    const rootStyle = getComputedStyle(root)
+    const active = document.activeElement
+    const main = document.querySelector('.main-ui-view')?.getBoundingClientRect()
+    element.textContent = [
+      `inner ${window.innerWidth}x${window.innerHeight}  client ${root.clientHeight}  screen ${screen.width}x${screen.height}`,
+      `vv h ${viewport.height.toFixed(1)}  top ${viewport.offsetTop.toFixed(1)}  page ${viewport.pageTop.toFixed(
+        1,
+      )}  scale ${viewport.scale.toFixed(2)}`,
+      `scrollY ${window.scrollY}  body ${Math.round(document.body.getBoundingClientRect().height)}  main ${
+        main ? `${Math.round(main.top)}..${Math.round(main.bottom)}` : '-'
+      }`,
+      `--visible ${root.style.getPropertyValue('--visible-height') || 'unset'}  safe-bottom ${rootStyle
+        .getPropertyValue('--safe-area-inset-bottom')
+        .trim()}`,
+      `focus ${active ? active.tagName.toLowerCase() : '-'}${
+        active instanceof HTMLElement && active.isContentEditable ? ' (editable)' : ''
+      }  standalone ${window.matchMedia('(display-mode: standalone)').matches}`,
+      `reports (window/visible, e = editing): ${reports.join('  ')}`,
+    ].join('\n')
+  }
+
+  const show = (visible: boolean) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, visible ? '1' : '0')
+    } catch {
+      // Not remembered, then
+    }
+    clearInterval(timer)
+    element?.remove()
+    element = undefined
+    if (!visible) {
+      return
+    }
+    element = document.createElement('pre')
+    element.style.cssText =
+      'position:fixed;top:70px;left:8px;right:8px;z-index:2147483647;margin:0;padding:6px 8px;border-radius:6px;' +
+      'background:rgba(0,0,0,.85);color:#7CFC00;font:11px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;' +
+      'pointer-events:none'
+    document.body.append(element)
+    timer = setInterval(render, 500)
+    render()
+  }
+
+  document.addEventListener(
+    'touchstart',
+    (event) => {
+      if (event.touches.length === 4) {
+        show(!element)
+      }
+    },
+    { passive: true },
+  )
+  document.addEventListener('keydown', (event) => {
+    if (event.ctrlKey && event.altKey && event.shiftKey && event.code === 'KeyD') {
+      event.preventDefault()
+      show(!element)
+    }
+  })
+
+  let wasVisible = false
+  try {
+    wasVisible = localStorage.getItem(STORAGE_KEY) === '1'
+  } catch {
+    // Starts hidden
+  }
+  if (wasVisible) {
+    show(true)
+  }
+
+  return {
+    record: (report) => {
+      const seconds = ((performance.now() / 1000) % 100).toFixed(1)
+      if (!reports.length || !reports[reports.length - 1].endsWith(report)) {
+        reports.push(`${seconds}s ${report}`)
+        reports.splice(0, Math.max(0, reports.length - 8))
+      }
+      render()
+    },
+  }
 }
