@@ -8,6 +8,7 @@ import { getPlatformString, isDesktopApplication } from '@/Utils'
 import { c } from 'ttag'
 import DeallocateHandler from '../DeallocateHandler/DeallocateHandler'
 import { IS_CHROME } from '../../Constants/Constants'
+import { fitPageToVisibleArea, isAppleTouchDevice } from '@/Utils/FitPageToVisibleArea'
 
 type Props = {
   server: string
@@ -83,8 +84,11 @@ class ApplicationGroupView extends Component<Props, State> {
       document.body.classList.add('chromium')
     }
     document.addEventListener('keydown', preventSelectAllOutsideEditableFields)
-    if (isAppleTouchDevice() && isHomeScreenWebApp()) {
+    if (isAppleTouchDevice() && !window.ReactNativeWebView) {
+      // In Safari as in the Home Screen app; the native app's shell sizes the page itself
       fitPageToVisibleArea()
+    }
+    if (isAppleTouchDevice() && isHomeScreenWebApp()) {
       reviveTextFieldOnReturn()
     }
     if (isIPadHomeScreenWebApp()) {
@@ -222,181 +226,6 @@ function reviveTextFieldOnReturn() {
 
   document.addEventListener('visibilitychange', onReturn)
   window.addEventListener('pageshow', onReturn)
-}
-
-/**
- * Whether a drag by (deltaX, deltaY) can scroll an element under the touch, rather than the page: an
- * ancestor of the target that scrolls in the drag's direction and isn't already at its end in that direction.
- */
-function canScrollUnderTouch(target: EventTarget | null, deltaX: number, deltaY: number): boolean {
-  const isVertical = Math.abs(deltaY) >= Math.abs(deltaX)
-  for (let element = target instanceof Element ? target : null; element; element = element.parentElement) {
-    if (element === document.body || element === document.documentElement) {
-      return false
-    }
-    const style = getComputedStyle(element)
-    if (isVertical) {
-      const scrolls = /(auto|scroll)/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1
-      if (!scrolls) {
-        continue
-      }
-      const atTop = element.scrollTop <= 0
-      const atBottom = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
-      if ((deltaY > 0 && !atTop) || (deltaY < 0 && !atBottom)) {
-        return true
-      }
-    } else {
-      const scrolls = /(auto|scroll)/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1
-      if (!scrolls) {
-        continue
-      }
-      const atStart = element.scrollLeft <= 0
-      const atEnd = element.scrollLeft + element.clientWidth >= element.scrollWidth - 1
-      if ((deltaX > 0 && !atStart) || (deltaX < 0 && !atEnd)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
-function isAppleTouchDevice(): boolean {
-  return (
-    /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  )
-}
-
-/**
- * When a text field is focused and the keyboard (or the iPad's shortcut bar) appears, iOS scrolls the page,
- * despite overflow: hidden, to keep the caret visible, and often doesn't scroll it back: the top of the
- * interface ends up off screen. Instead, the app is sized to the area the keyboard leaves visible (the
- * editor scrolls itself to keep the caret in view), and while the keyboard is open a drag can only scroll
- * the area under the finger (the note, a list), never the page. As a fallback, the page is put back at the
- * top when the keyboard opens or closes, or once anything else moved it and it has stopped moving. Nothing
- * changes while the page is pinch-zoomed.
- */
-function fitPageToVisibleArea() {
-  const viewport = window.visualViewport
-  if (!viewport) {
-    return
-  }
-  const isZoomed = () => Math.abs(viewport.scale - 1) > 0.01
-  const scrollToTop = () => {
-    if (!isZoomed() && (window.scrollY !== 0 || window.scrollX !== 0)) {
-      window.scrollTo(0, 0)
-    }
-  }
-
-  let isTouching = false
-  let settleTimer: ReturnType<typeof setTimeout> | undefined
-  const scrollToTopWhenSettled = () => {
-    clearTimeout(settleTimer)
-    settleTimer = setTimeout(() => {
-      if (!isTouching) {
-        scrollToTop()
-      }
-    }, 150)
-  }
-
-  /**
-   * With a hardware keyboard, iPadOS shows a small shortcut bar at the bottom while a text field has focus,
-   * and reports the space it takes unreliably: sometimes steadily, sometimes only for an instant at each
-   * keypress, which made the whole app shrink and grow back on every key. So once that space has been seen
-   * it stays reserved until the field loses focus or an on-screen keyboard takes over.
-   */
-  const SHORTCUT_BAR_MAX_HEIGHT = 120
-  let reservedForShortcutBar = 0
-  const isEditingText = () => {
-    const element = document.activeElement
-    return element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA)$/.test(element.tagName))
-  }
-  const visibleHeight = () => {
-    const covered = window.innerHeight - viewport.height
-    if (covered > SHORTCUT_BAR_MAX_HEIGHT || !isEditingText()) {
-      reservedForShortcutBar = 0
-      return viewport.height
-    }
-    reservedForShortcutBar = Math.max(reservedForShortcutBar, covered)
-    return window.innerHeight - reservedForShortcutBar
-  }
-
-  // The keyboard (or the iPad's shortcut bar) takes part of the screen: only then can iOS move the page.
-  const isKeyboardOpen = () => visibleHeight() < window.innerHeight - 40
-
-  const onResize = () => {
-    if (isZoomed()) {
-      return
-    }
-    const rootStyle = document.documentElement.style
-    rootStyle.setProperty('--visible-height', `${Math.round(visibleHeight())}px`)
-    // The keyboard covers the home indicator: the space kept free for it at the bottom (of the editor, of
-    // lists) would be an empty band above the keyboard, cutting off the last line.
-    if (isKeyboardOpen()) {
-      rootStyle.setProperty('--safe-area-inset-bottom', '0px')
-    } else {
-      rootStyle.removeProperty('--safe-area-inset-bottom')
-    }
-    scrollToTop()
-  }
-
-  /**
-   * iPadOS doesn't always announce the final size: after switching apps or moving focus, a resize event
-   * can arrive with an in-between size (as if an on-screen keyboard were coming up) and none follows when
-   * it settles, which left the app squeezed into the top of the screen. So the size is also measured again
-   * a few times after anything that can change it.
-   */
-  let remeasureTimers: ReturnType<typeof setTimeout>[] = []
-  const measureNowAndAgain = () => {
-    remeasureTimers.forEach(clearTimeout)
-    onResize()
-    remeasureTimers = [250, 800, 2000].map((delay) => setTimeout(onResize, delay))
-  }
-
-  viewport.addEventListener('resize', measureNowAndAgain)
-  document.addEventListener('visibilitychange', measureNowAndAgain)
-  window.addEventListener('pageshow', measureNowAndAgain)
-  window.addEventListener('orientationchange', () => {
-    reservedForShortcutBar = 0
-    measureNowAndAgain()
-  })
-  document.addEventListener('focusin', measureNowAndAgain)
-  document.addEventListener('focusout', measureNowAndAgain)
-  viewport.addEventListener('scroll', scrollToTopWhenSettled)
-  window.addEventListener('scroll', scrollToTopWhenSettled, { passive: true })
-
-  let touchStart = { x: 0, y: 0 }
-  document.addEventListener(
-    'touchstart',
-    (event) => {
-      isTouching = true
-      touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY }
-    },
-    { passive: true },
-  )
-  document.addEventListener(
-    'touchmove',
-    (event) => {
-      if (event.touches.length !== 1 || isZoomed() || !isKeyboardOpen()) {
-        return
-      }
-      const deltaX = event.touches[0].clientX - touchStart.x
-      const deltaY = event.touches[0].clientY - touchStart.y
-      if (!canScrollUnderTouch(event.target, deltaX, deltaY)) {
-        event.preventDefault()
-      }
-    },
-    { passive: false },
-  )
-  const onTouchEnd = () => {
-    isTouching = false
-    scrollToTopWhenSettled()
-    // A tap is also a chance to correct a stale size
-    remeasureTimers.push(setTimeout(onResize, 300))
-  }
-  document.addEventListener('touchend', onTouchEnd, { passive: true })
-  document.addEventListener('touchcancel', onTouchEnd, { passive: true })
-  onResize()
 }
 
 function isHomeScreenWebApp(): boolean {
