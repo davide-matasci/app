@@ -55,6 +55,23 @@ if (syncServer) {
   )
   html = replaceOnce(html, /window\.websocketUrl = "[^"]*";/, 'window.websocketUrl = "";', 'window.websocketUrl')
 }
+
+// Which build this is: shown by the app, and compared with version.json (fetched fresh) to tell an open
+// app that a newer one has been published. The version in the script and stylesheet URLs keeps a reload
+// from mixing a new page with cached old files.
+const commit = (process.env.GITHUB_SHA || '').trim()
+if (commit) {
+  const builtAt = new Date().toISOString()
+  html = replaceOnce(
+    html,
+    /<base href="[^"]*">/,
+    `$&\n    <meta name="build-commit" content="${commit}"/>\n    <meta name="build-date" content="${builtAt}"/>`,
+    '<base href>',
+  )
+  html = replaceOnce(html, /src="\.\/app\.js"/, `src="./app.js?v=${commit.slice(0, 12)}"`, 'app.js script tag')
+  html = replaceOnce(html, /href="\.\/app\.css"/, `href="./app.css?v=${commit.slice(0, 12)}"`, 'app.css link tag')
+  writeFileSync(join(dist, 'version.json'), `${JSON.stringify({ commit, builtAt })}\n`)
+}
 writeFileSync(indexPath, html)
 
 // Web manifest: name and start URL for "Add to Home Screen".
