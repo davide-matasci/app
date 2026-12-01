@@ -153,5 +153,6 @@
 [data-mobile-popover],
 [data-dialog-portal] {
   max-height: none;
-  max-height: var(--ios-viewport-height, none);
+  // Native app: --ios-viewport-height. Web app on iOS: --visible-height (Utils/FitPageToVisibleArea)
+  max-height: var(--ios-viewport-height, var(--visible-height, none));
 }
