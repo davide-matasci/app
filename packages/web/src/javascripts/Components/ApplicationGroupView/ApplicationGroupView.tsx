@@ -9,6 +9,7 @@ import { c } from 'ttag'
 import DeallocateHandler from '../DeallocateHandler/DeallocateHandler'
 import { IS_CHROME } from '../../Constants/Constants'
 import { fitPageToVisibleArea, isAppleTouchDevice } from '@/Utils/FitPageToVisibleArea'
+import { checkForNewVersion } from '@/Utils/CheckForNewVersion'
 
 type Props = {
   server: string
@@ -84,6 +85,7 @@ class ApplicationGroupView extends Component<Props, State> {
       document.body.classList.add('chromium')
     }
     document.addEventListener('keydown', preventSelectAllOutsideEditableFields)
+    checkForNewVersion()
     if (isAppleTouchDevice() && !window.ReactNativeWebView) {
       // In Safari as in the Home Screen app; the native app's shell sizes the page itself
       fitPageToVisibleArea()

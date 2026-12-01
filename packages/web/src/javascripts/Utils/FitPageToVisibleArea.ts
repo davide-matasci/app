@@ -1,3 +1,5 @@
+import { runningBuild } from './CheckForNewVersion'
+
 /**
  * Sizing the app to the visible part of the screen on iOS and iPadOS (Safari and the Home Screen app).
  *
@@ -253,7 +255,9 @@ function layoutReadout(viewport: VisualViewport): { record: (report: string) => 
     const rootStyle = getComputedStyle(root)
     const active = document.activeElement
     const main = document.querySelector('.main-ui-view')?.getBoundingClientRect()
+    const build = runningBuild()
     element.textContent = [
+      build ? `build ${build.commit.slice(0, 7)}  ${build.date}` : 'build unknown',
       `inner ${window.innerWidth}x${window.innerHeight}  client ${root.clientHeight}  screen ${screen.width}x${screen.height}`,
       `vv h ${viewport.height.toFixed(1)}  top ${viewport.offsetTop.toFixed(1)}  page ${viewport.pageTop.toFixed(
         1,
