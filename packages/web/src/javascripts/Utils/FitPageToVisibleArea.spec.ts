@@ -1,4 +1,4 @@
-import { visibleArea, VisibleAreaInput } from './FitPageToVisibleArea'
+import { settledWindowHeight, visibleArea, VisibleAreaInput } from './FitPageToVisibleArea'
 
 const WINDOW = 1024
 const BAR = 55
@@ -64,7 +64,7 @@ describe('visibleArea', () => {
 
     it('is not squeezed when iOS reports a keyboard-sized area as covered (238 of 1000 seen on an iPad)', () => {
       expect(hardware(WINDOW - 238).height).toBe(WINDOW - 70)
-      expect(hardware(WINDOW - 238, BAR).height).toBe(WINDOW - BAR)
+      expect(hardware(WINDOW - 238, BAR).height).toBe(WINDOW - 70)
     })
 
     it('keeps the same height whatever iOS reports from one moment to the next', () => {
@@ -83,8 +83,9 @@ describe('visibleArea', () => {
       expect(hardware(WINDOW - 498, BAR).height).toBe(WINDOW - 498)
     })
 
-    it('uses the bar height iOS reports when it is bar-sized', () => {
-      expect(hardware(WINDOW - BAR).height).toBe(WINDOW - BAR)
+    it('reserves the same space when iOS reports something bar-sized', () => {
+      expect(hardware(WINDOW - BAR).height).toBe(WINDOW - 70)
+      expect(hardware(WINDOW - 97).height).toBe(WINDOW - 70)
     })
 
     it('still leaves the height to the browser outside text fields', () => {
@@ -111,5 +112,54 @@ describe('visibleArea', () => {
         { viewportHeight: WINDOW, isEditing: true },
       ]),
     ).toEqual([600, undefined])
+  })
+
+  it('does not move while typing on a hardware keyboard, replaying what an iPad reported', () => {
+    // [time in ms, window.innerHeight, visualViewport.height], with the readout's values: at each key the
+    // window height read 859 for a moment and the visible height went between 762 and 1000
+    const reports = [
+      [0, 1000, 1000],
+      [300, 859, 762],
+      [600, 1000, 762],
+      [2700, 1000, 1000],
+      [2800, 1000, 762],
+      [3700, 1000, 1000],
+      [33100, 859, 762],
+      [33400, 1000, 762],
+      [75400, 1000, 1000],
+    ]
+    const windowHeightNow = settledWindowHeight(683, 1000)
+    const heights = reports.map(
+      ([now, innerHeight, viewportHeight]) =>
+        visibleArea({
+          windowHeight: windowHeightNow(683, innerHeight, now),
+          viewportHeight,
+          isEditing: true,
+          shortcutBarHeight: 0,
+          isHardwareKeyboard: true,
+        }).height,
+    )
+    expect(new Set(heights)).toEqual(new Set([930]))
+  })
+})
+
+describe('settledWindowHeight', () => {
+  it('ignores a height that does not last', () => {
+    const heightNow = settledWindowHeight(683, 1000)
+    expect(heightNow(683, 859, 0)).toBe(1000)
+    expect(heightNow(683, 859, 250)).toBe(1000)
+    expect(heightNow(683, 1000, 300)).toBe(1000)
+  })
+
+  it('adopts a height that lasts', () => {
+    const heightNow = settledWindowHeight(683, 1000)
+    heightNow(683, 800, 0)
+    expect(heightNow(683, 800, 250)).toBe(1000)
+    expect(heightNow(683, 800, 800)).toBe(800)
+  })
+
+  it('adopts a new size at once when the width changes too', () => {
+    const heightNow = settledWindowHeight(683, 1000)
+    expect(heightNow(1376, 1000 - 24, 0)).toBe(976)
   })
 })
