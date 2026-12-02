@@ -77,6 +77,12 @@ describe('visibleArea', () => {
       expect(new Set(heights).size).toBe(1)
     })
 
+    it('still makes room for a real on-screen keyboard if the hardware keyboard was wrongly detected', () => {
+      // Seen on an iPad: on-screen keyboard covering 498 of 1000 while typing was taken for hardware
+      expect(hardware(WINDOW - 498).height).toBe(WINDOW - 498)
+      expect(hardware(WINDOW - 498, BAR).height).toBe(WINDOW - 498)
+    })
+
     it('uses the bar height iOS reports when it is bar-sized', () => {
       expect(hardware(WINDOW - BAR).height).toBe(WINDOW - BAR)
     })
