@@ -113,6 +113,23 @@ export function settledWindowHeight(initialWidth: number, initialHeight: number)
   }
 }
 
+/** Room kept between the caret and the area iOS believes covered, so that a new line still fits above it. */
+const CARET_MARGIN = 48
+
+/**
+ * How far the text has to scroll up so that the caret stays above the part of the window iOS believes is
+ * covered. Seen in a screen recording: with a hardware keyboard iPadOS treats the bottom 238 px as covered
+ * although nothing is there, and at each key typed below that line it scrolls the whole page up by as much
+ * to "reveal" the caret. A page can't refuse that scroll, only undo it afterwards, which shows as a jump. So
+ * the caret is never left in that zone: the note's text scrolls instead, and iOS finds nothing to reveal.
+ */
+export function caretScrollNeeded(caretBottom: number, windowHeight: number, believedCovered: number): number {
+  if (believedCovered <= 0) {
+    return 0
+  }
+  return Math.max(0, Math.ceil(caretBottom - (windowHeight - believedCovered - CARET_MARGIN)))
+}
+
 export function isAppleTouchDevice(): boolean {
   return (
     /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -283,6 +300,10 @@ export function fitPageToVisibleArea(): void {
   let shortcutBarHeight = 0
   let isBottomCovered = false
   const windowHeightNow = settledWindowHeight(window.innerWidth, window.innerHeight)
+  const caretZone = caretKeptClear(
+    () => hardwareKeyboard.isInUse() && !isZoomed(),
+    () => windowHeightNow(window.innerWidth, window.innerHeight, performance.now()),
+  )
   let largeCoverSince: number | undefined
   const measure = () => {
     if (isZoomed()) {
@@ -300,6 +321,14 @@ export function fitPageToVisibleArea(): void {
       }
     } else {
       largeCoverSince = undefined
+    }
+    const believedNow = windowHeight - viewport.height
+    if (
+      hardwareKeyboard.isInUse() &&
+      believedNow > SHORTCUT_BAR_MAX_HEIGHT &&
+      believedNow <= PHANTOM_KEYBOARD_MAX_HEIGHT
+    ) {
+      caretZone.setBelievedCovered(believedNow)
     }
     const area = visibleArea({
       windowHeight,
@@ -342,6 +371,10 @@ export function fitPageToVisibleArea(): void {
   }
 
   hardwareKeyboard.onChange(measureNowAndAgain)
+  hardwareKeyboard.onChange(caretZone.update)
+  document.addEventListener('selectionchange', caretZone.update)
+  document.addEventListener('focusin', caretZone.update)
+  document.addEventListener('focusout', caretZone.update)
   viewport.addEventListener('resize', measureNowAndAgain)
   window.addEventListener('resize', measureNowAndAgain)
   document.addEventListener('visibilitychange', measureNowAndAgain)
@@ -352,8 +385,11 @@ export function fitPageToVisibleArea(): void {
   })
   document.addEventListener('focusin', measureNowAndAgain)
   document.addEventListener('focusout', measureNowAndAgain)
-  viewport.addEventListener('scroll', scrollToTopWhenSettled)
-  window.addEventListener('scroll', scrollToTopWhenSettled, { passive: true })
+  // A finger on the screen may be scrolling: wait until it has stopped. Otherwise (iOS moved the page for
+  // a key typed) put the page back at once, so that it is out of place for a frame at most.
+  const onPageScrolled = () => (isTouching ? scrollToTopWhenSettled() : scrollToTop())
+  viewport.addEventListener('scroll', onPageScrolled)
+  window.addEventListener('scroll', onPageScrolled, { passive: true })
 
   let touchStart = { x: 0, y: 0 }
   document.addEventListener(
@@ -387,6 +423,100 @@ export function fitPageToVisibleArea(): void {
   document.addEventListener('touchend', onTouchEnd, { passive: true })
   document.addEventListener('touchcancel', onTouchEnd, { passive: true })
   measure()
+}
+
+/**
+ * Keeps the caret of the note being edited above the zone iOS believes covered (see caretScrollNeeded), by
+ * scrolling the note's text. The text gets as much extra room at its end, so that its last lines can be
+ * scrolled up there too. The size of the zone is what iOS last reported for this window size, remembered
+ * between launches so that the first key doesn't jump either.
+ */
+function caretKeptClear(
+  isActive: () => boolean,
+  windowHeight: () => number,
+): { setBelievedCovered: (height: number) => void; update: () => void } {
+  const storageKey = () => `believed_covered_${window.innerWidth}x${window.innerHeight}`
+  const remembered = new Map<string, number>()
+  const believedCovered = () => {
+    const key = storageKey()
+    if (!remembered.has(key)) {
+      let stored = 0
+      try {
+        stored = Number(localStorage.getItem(key)) || 0
+      } catch {
+        // Found out again at the first key
+      }
+      remembered.set(key, stored)
+    }
+    return remembered.get(key) ?? 0
+  }
+
+  let padded: { element: HTMLElement; original: string } | undefined
+  const removeRoom = () => {
+    if (padded) {
+      padded.element.style.paddingBottom = padded.original
+      padded = undefined
+    }
+  }
+
+  const update = () => {
+    const field = document.activeElement
+    const covered = isActive() ? believedCovered() : 0
+    if (!covered || !(field instanceof HTMLElement) || !field.isContentEditable) {
+      removeRoom()
+      return
+    }
+
+    let scroller: HTMLElement | null = field
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement
+    }
+    if (!scroller) {
+      removeRoom()
+      return
+    }
+    if (padded?.element !== scroller) {
+      removeRoom()
+      const original = scroller.style.paddingBottom
+      const current = parseFloat(getComputedStyle(scroller).paddingBottom) || 0
+      scroller.style.paddingBottom = `${current + covered}px`
+      padded = { element: scroller, original }
+    }
+
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || !selection.isCollapsed || !field.contains(selection.focusNode)) {
+      return
+    }
+    const rects = selection.getRangeAt(0).getClientRects()
+    const node = selection.focusNode
+    const element = node instanceof Element ? node : node?.parentElement
+    // An empty line has no rectangle for its caret: its element stands in
+    const caretBottom = rects.length ? rects[rects.length - 1].bottom : element?.getBoundingClientRect().bottom
+    if (caretBottom === undefined) {
+      return
+    }
+    const distance = caretScrollNeeded(caretBottom, windowHeight(), covered)
+    if (distance > 0) {
+      scroller.scrollTop += distance
+    }
+  }
+
+  return {
+    setBelievedCovered: (height) => {
+      const key = storageKey()
+      if (remembered.get(key) === height) {
+        return
+      }
+      remembered.set(key, height)
+      try {
+        localStorage.setItem(key, String(height))
+      } catch {
+        // Not remembered, then
+      }
+      update()
+    },
+    update,
+  }
 }
 
 /**
