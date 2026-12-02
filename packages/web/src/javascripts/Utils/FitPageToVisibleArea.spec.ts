@@ -1,4 +1,4 @@
-import { settledWindowHeight, visibleArea, VisibleAreaInput } from './FitPageToVisibleArea'
+import { caretScrollNeeded, settledWindowHeight, visibleArea, VisibleAreaInput } from './FitPageToVisibleArea'
 
 const WINDOW = 1024
 const BAR = 55
@@ -161,5 +161,21 @@ describe('settledWindowHeight', () => {
   it('adopts a new size at once when the width changes too', () => {
     const heightNow = settledWindowHeight(683, 1000)
     expect(heightNow(1376, 1000 - 24, 0)).toBe(976)
+  })
+})
+
+describe('caretScrollNeeded', () => {
+  // From a screen recording: window 1000 px tall, iOS believing the bottom 238 px covered
+  it('scrolls the text when the caret is in the zone iOS believes covered', () => {
+    expect(caretScrollNeeded(900, 1000, 238)).toBe(900 - (1000 - 238 - 48))
+  })
+
+  it('leaves room for one more line above that zone', () => {
+    expect(caretScrollNeeded(740, 1000, 238)).toBeGreaterThan(0)
+    expect(caretScrollNeeded(700, 1000, 238)).toBe(0)
+  })
+
+  it('does nothing when iOS believes nothing covered', () => {
+    expect(caretScrollNeeded(990, 1000, 0)).toBe(0)
   })
 })
