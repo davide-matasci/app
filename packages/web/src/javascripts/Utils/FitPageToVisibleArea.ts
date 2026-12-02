@@ -62,15 +62,13 @@ export function visibleArea({
 
   const covered = windowHeight - viewportHeight
 
-  // Typing on a hardware keyboard: there is no on-screen keyboard, only the shortcut bar. iPadOS still
-  // reports, on and off, a few hundred pixels as covered (seen on a device: 238 of 1000 with nothing but
-  // the bar showing), which cut the editor off well above the bottom. So only a bar-sized report is
-  // believed here, and the bar's space is reserved whatever else is reported, short of something large
-  // enough that it can only be a real keyboard (the detection of hardware typing can be wrong).
+  // Typing on a hardware keyboard: there is no on-screen keyboard, only the shortcut bar. Nothing iPadOS
+  // reports then can be used (seen on a device: 238 of 1000 covered on and off with only the bar showing;
+  // bar-sized values that were artefacts of the window height changing for an instant). So a fixed space is
+  // reserved for the bar, short of a report large enough that it can only be a real keyboard (the
+  // detection of hardware typing can be wrong).
   if (isHardwareKeyboard && covered <= PHANTOM_KEYBOARD_MAX_HEIGHT) {
-    const isBarSized = covered >= SHORTCUT_BAR_MIN_HEIGHT && covered <= SHORTCUT_BAR_MAX_HEIGHT
-    const barHeight = isBarSized ? covered : shortcutBarHeight || SHORTCUT_BAR_DEFAULT_HEIGHT
-    return { height: windowHeight - barHeight, isBottomCovered: true, shortcutBarHeight: barHeight }
+    return { height: windowHeight - SHORTCUT_BAR_DEFAULT_HEIGHT, isBottomCovered: true, shortcutBarHeight }
   }
 
   if (covered > SHORTCUT_BAR_MAX_HEIGHT) {
@@ -84,6 +82,35 @@ export function visibleArea({
     return { height: undefined, isBottomCovered: false, shortcutBarHeight: 0 }
   }
   return { height: windowHeight - barHeight, isBottomCovered: true, shortcutBarHeight: barHeight }
+}
+
+/**
+ * The window's height, ignoring values that don't last. Seen on a device: at each keypress on a hardware
+ * keyboard, window.innerHeight read 859 instead of 1000 for a moment (and 901, 708, 694 at other times),
+ * and everything computed from it jumped. A new height is only adopted once it has been read unchanged for
+ * SETTLE_TIME; a change of width (rotation, a resized window) is adopted at once.
+ */
+const SETTLE_TIME = 400
+export function settledWindowHeight(initialWidth: number, initialHeight: number) {
+  let width = initialWidth
+  let height = initialHeight
+  let pending: { height: number; since: number } | undefined
+
+  return (currentWidth: number, currentHeight: number, now: number): number => {
+    if (currentWidth !== width) {
+      width = currentWidth
+      height = currentHeight
+      pending = undefined
+    } else if (currentHeight === height) {
+      pending = undefined
+    } else if (!pending || pending.height !== currentHeight) {
+      pending = { height: currentHeight, since: now }
+    } else if (now - pending.since >= SETTLE_TIME) {
+      height = currentHeight
+      pending = undefined
+    }
+    return height
+  }
 }
 
 export function isAppleTouchDevice(): boolean {
@@ -255,13 +282,28 @@ export function fitPageToVisibleArea(): void {
   )
   let shortcutBarHeight = 0
   let isBottomCovered = false
+  const windowHeightNow = settledWindowHeight(window.innerWidth, window.innerHeight)
+  let largeCoverSince: number | undefined
   const measure = () => {
     if (isZoomed()) {
       return
     }
+    const now = performance.now()
+    const windowHeight = windowHeightNow(window.innerWidth, window.innerHeight, now)
+    let viewportHeight = viewport.height
+    // While typing on a hardware keyboard, a keyboard-sized report must last before it is believed (a real
+    // on-screen keyboard stays; a wrong report is gone the next moment)
+    if (hardwareKeyboard.isInUse() && windowHeight - viewportHeight > PHANTOM_KEYBOARD_MAX_HEIGHT) {
+      largeCoverSince ??= now
+      if (now - largeCoverSince < SETTLE_TIME) {
+        viewportHeight = windowHeight
+      }
+    } else {
+      largeCoverSince = undefined
+    }
     const area = visibleArea({
-      windowHeight: window.innerHeight,
-      viewportHeight: viewport.height,
+      windowHeight,
+      viewportHeight,
       isEditing: isEditingText(),
       shortcutBarHeight,
       isHardwareKeyboard: hardwareKeyboard.isInUse(),
