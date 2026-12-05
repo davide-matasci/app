@@ -36,4 +36,3 @@ packages/i18n/dist
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
-!.yarn/cache
