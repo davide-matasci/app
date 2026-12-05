@@ -36,4 +36,7 @@ packages/i18n/dist
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+# Only dependencies built from Git sources are kept in the cache; the rest is fetched by 'yarn install'.
 !.yarn/cache
+.yarn/cache/*
+!.yarn/cache/*-https-*.zip
